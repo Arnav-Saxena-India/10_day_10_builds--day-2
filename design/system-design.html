@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Bank transaction history: system design interview</title>
+<link rel="stylesheet" href="https://esm.sh/@excalidraw/excalidraw@0.18.0/dist/dev/index.css">
+<style>
+  body { margin: 0; height: 100vh; display: flex; flex-direction: column; font: 16px system-ui, sans-serif; }
+  header { display: flex; gap: 12px; align-items: center; padding: 8px 16px; border-bottom: 1px solid #ccc; }
+  button { font: inherit; padding: 6px 18px; cursor: pointer; }
+  #board { flex: 1; min-height: 0; }
+</style>
+<script>window.EXCALIDRAW_ASSET_PATH = "https://esm.sh/@excalidraw/excalidraw@0.18.0/dist/prod/";</script>
+<script type="importmap">
+{ "imports": {
+  "react": "https://esm.sh/react@19.0.0",
+  "react/jsx-runtime": "https://esm.sh/react@19.0.0/jsx-runtime",
+  "react-dom": "https://esm.sh/react-dom@19.0.0",
+  "react-dom/client": "https://esm.sh/react-dom@19.0.0/client"
+} }
+</script>
+</head>
+<body>
+<header>
+  <button id="back">Back</button>
+  <button id="next" disabled>Next</button>
+  <span id="status" role="status">Loading Excalidraw (needs internet)...</span>
+</header>
+<div id="board"></div>
+
+<script type="module">
+import React from "react";
+import { createRoot } from "react-dom/client";
+import { Excalidraw, convertToExcalidrawElements } from "https://esm.sh/@excalidraw/excalidraw@0.18.0/dist/dev/index.js?external=react,react-dom";
+
+const W = 1400, H = 900, GAP = 120;
+const BLUE = "#a5d8ff", YELLOW = "#fff3bf", GREEN = "#b2f2bb", RED = "#ffc9c9", GREY = "#e9ecef", WHITE = "#ffffff";
+
+const box = (x, y, width, height, text, backgroundColor = WHITE, fontSize = 20, textAlign = "center") =>
+  ({ type: "rectangle", x, y, width, height, backgroundColor, fillStyle: "solid", roundness: { type: 3 },
+     label: { text, fontSize, textAlign, verticalAlign: "middle" } });
+const text = (x, y, t, fontSize = 20, strokeColor = "#1e1e1e") => ({ type: "text", x, y, text: t, fontSize, strokeColor });
+const arrow = (x, y, dx, dy) => ({ type: "arrow", x, y, points: [[0, 0], [dx, dy]] });
+
+// Every frame has the same rhythm: interviewer asks, candidate draws, candidate speaks, teacher explains.
+const frame = (title, question, drawing, says, teacher) => ({ title, items: [
+  text(40, 25, title, 36),
+  box(40, 85, 1320, 60, "INTERVIEWER: " + question, BLUE),
+  ...drawing,
+  box(40, 675, 790, 200, "CANDIDATE SAYS:\n" + says, YELLOW, 20, "left"),
+  box(860, 675, 500, 200, "TEACHER NOTE:\n" + teacher, GREEN, 18, "left"),
+] });
+
+const frames = [
+  frame("1. Requirements",
+    "Design a bank's transaction history. 10 million rows, every lookup under 100 ms.",
+    [
+      text(60, 175, "FUNCTIONAL: what it does", 26),
+      box(60, 225, 600, 75, "Customer: latest payments, older pages, yearly spend"),
+      box(60, 315, 600, 75, "Support: search by reference, merchant, description"),
+      box(60, 405, 600, 75, "Background job: find payments stuck in pending"),
+      box(60, 495, 600, 75, "Admin: total money moved per day"),
+      text(740, 175, "NON-FUNCTIONAL: how well it does it", 26),
+      box(740, 225, 600, 75, "FAST: every query under 100 ms"),
+      box(740, 315, 600, 75, "SAFE: a saved transaction is never lost"),
+      box(740, 405, 600, 75, "FRESH: customers see a new payment immediately"),
+      box(740, 495, 600, 75, "RELAXED: admin dashboard may be 5 minutes old"),
+      text(60, 600, "Out of scope: moving the money, login, fraud detection", 22, "#e03131"),
+    ],
+    "Before I draw a database, let me confirm who uses this and what they need. I'm assuming mostly reads, and that we store history rather than move money.",
+    "Ask first, design second. If you just paid someone and it isn't in your list, you may pay twice. That's why customers need fresh data and admins don't."),
+
+  frame("2. Numbers",
+    "How much data is that, roughly?",
+    [
+      box(60, 190, 270, 100, "10,000,000 rows"),
+      text(345, 222, "x", 32),
+      box(380, 190, 270, 100, "about 200 bytes each"),
+      text(665, 222, "=", 32),
+      box(705, 190, 270, 100, "about 2 GB", BLUE, 26),
+      arrow(985, 240, 70, 0),
+      box(1065, 190, 280, 100, "250,000 pages\n(8 KB per page)", BLUE, 22),
+      text(60, 335, "What Postgres reads to find ONE account's 100 transactions:", 26),
+      text(60, 390, "Without an index: all 250,000 pages", 22),
+      box(60, 425, 1280, 60, "250,000 pages", RED),
+      text(60, 515, "With an index: about 100 pages at most", 22),
+      { type: "rectangle", x: 60, y: 550, width: 12, height: 60, backgroundColor: "#2f9e44", fillStyle: "solid" },
+      text(90, 567, "about 100 pages (the real bar would be too thin to see)", 20),
+    ],
+    "Postgres reads data in 8 KB pages, like pages in a book. The slow part is reading pages we don't need, so my whole design is about reading fewer pages.",
+    "Rough numbers are fine; say \"about\". 200 bytes is a guess we'll check after loading. The point is the ratio: 250,000 pages against 100."),
+
+  frame("3. Architecture",
+    "Draw me the main pieces.",
+    [
+      box(60, 185, 260, 80, "Customer app"),
+      box(60, 295, 260, 80, "Support tool"),
+      box(60, 405, 260, 80, "Background job"),
+      box(60, 515, 260, 80, "Admin dashboard"),
+      arrow(330, 225, 185, 120),
+      arrow(330, 335, 185, 35),
+      arrow(330, 445, 185, -35),
+      arrow(330, 555, 185, -120),
+      box(530, 315, 230, 140, "API\nchecks who you are,\nruns the query", BLUE),
+      arrow(770, 385, 110, 0),
+      { type: "rectangle", x: 895, y: 170, width: 450, height: 455, backgroundColor: GREY, fillStyle: "solid" },
+      text(925, 185, "Postgres", 28),
+      box(925, 240, 390, 85, "accounts\n100,000 rows"),
+      box(925, 345, 390, 120, "transactions\n10,000,000 rows", RED, 24),
+      arrow(1120, 470, 0, 45),
+      box(925, 525, 390, 80, "daily_totals\nrefreshed every few minutes", GREEN),
+    ],
+    "Clients never touch the database directly; they go through the API. The admin reads a small daily_totals table, so nobody adds up 10 million rows on each visit.",
+    "Start simple: one database handles 10M rows well. Adding Kafka or sharding here loses marks. Today we build only the grey Postgres box."),
+
+  frame("4. Tables",
+    "What does your schema look like?",
+    [
+      box(60, 210, 400, 230, "accounts\n\nid   (primary key)\nholder_name\ncreated_at", BLUE, 22),
+      arrow(790, 325, -315, 0),
+      text(490, 270, "many transactions\nbelong to one account", 20),
+      box(805, 170, 535, 380, "transactions\n\nid   BIGINT (primary key)\naccount_id   points to accounts.id\nreference   TXN0000000042\namount   NUMERIC, not FLOAT\nstatus   pending / completed / failed\nmerchant, description   TEXT\nmetadata   JSONB\ncreated_at   TIMESTAMPTZ", WHITE, 22),
+      text(60, 480, "FLOAT: 0.1 + 0.2 = 0.30000000000000004", 24, "#e03131"),
+      text(60, 520, "NUMERIC: 0.1 + 0.2 = 0.3", 24, "#2f9e44"),
+      text(60, 580, "metadata holds details that differ by payment type:\nUPI has a UPI id, a card has its last 4 digits", 20),
+    ],
+    "One account has many transactions, so I store the holder's name once and point to it. Money is NUMERIC because FLOAT makes tiny rounding errors.",
+    "Give a reason for every column type. Expect: \"Why BIGINT?\" INT stops at about 2.1 billion, and a busy bank can pass that."),
+
+  frame("5. Deep dive: make one query fast",
+    "Show me an account's latest 20 transactions in under 100 ms.",
+    [
+      box(60, 165, 1280, 55, "WHERE account_id = 42   ORDER BY created_at DESC   LIMIT 20", GREY, 22),
+      text(60, 245, "BEFORE: Seq Scan", 28, "#e03131"),
+      box(60, 295, 500, 80, "Read all 250,000 pages", RED),
+      arrow(310, 380, 0, 35),
+      box(60, 420, 500, 80, "Throw away rows from other accounts", RED),
+      arrow(310, 505, 0, 35),
+      box(60, 545, 500, 80, "Sort what's left, keep 20", RED),
+      text(680, 245, "AFTER: Index Scan on (account_id, created_at)", 28, "#2f9e44"),
+      box(900, 295, 220, 55, "Root", GREEN),
+      arrow(960, 355, -130, 40),
+      arrow(1010, 355, 0, 40),
+      arrow(1060, 355, 130, 40),
+      box(700, 400, 200, 55, "accounts 1-40", GREY),
+      box(910, 400, 200, 55, "accounts 41-80", GREEN),
+      box(1120, 400, 200, 55, "accounts 81+", GREY),
+      arrow(1010, 460, 0, 35),
+      box(700, 500, 620, 60, "account 42:  25 Dec | 24 Dec | 22 Dec | ... (already in order)", GREEN),
+      text(700, 585, "Jump to 42, read 20 entries, stop. No sorting.", 24),
+    ],
+    "account_id goes first because we search for one exact account. created_at goes second, so that account's rows are already sorted by date.",
+    "Rule: equality column first, sorting column second. Think of a phone book: surname, then first name. It's useless if you only know the first name."),
+
+  frame("6. Trade-offs and growth",
+    "Why not index every column? And what happens at 1 billion rows?",
+    [
+      text(60, 175, "Every index has a price", 28),
+      box(60, 230, 580, 85, "Slower writes: each INSERT updates every index", RED),
+      box(60, 335, 580, 85, "More disk and memory used", RED),
+      box(60, 440, 580, 85, "So each index must fix a real, measured query", GREEN),
+      text(740, 175, "Growing to 1 billion rows, in this order", 28),
+      box(740, 230, 600, 80, "1. Partition by month: skip months you don't need"),
+      box(740, 325, 600, 80, "2. Read replica: move dashboards to a copy"),
+      box(740, 420, 600, 80, "3. Archive: move very old data to cheap storage"),
+      box(740, 515, 600, 80, "4. Shard: split across servers, last resort", RED),
+      text(60, 565, "Measure -> find the slow step -> fix -> measure again", 24, "#1971c2"),
+    ],
+    "I'd measure with EXPLAIN ANALYZE, add one fix, then measure again. I wouldn't shard until one server really can't cope, because it makes everything harder.",
+    "End with trade-offs. Replicas can lag slightly behind, so a customer checking a payment they just made should still read the main database."),
+];
+
+const $ = (id) => document.getElementById(id);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const borders = [];
+let api, current = -1, busy = false;
+
+function show(i) {
+  current = i;
+  api.scrollToContent(borders[i], { fitToViewport: true, viewportZoomFactor: 0.95, animate: true });
+  refresh();
+}
+function refresh() {
+  $("back").disabled = busy || current <= 0;
+  $("next").disabled = busy || current >= frames.length - 1;
+  $("status").textContent = `${frames[current].title} (${current + 1} of ${frames.length})` + (busy ? " - drawing..." : "");
+}
+// Appends to the live scene, so anything the student drew is kept.
+const add = (items, dx) => {
+  const made = convertToExcalidrawElements(items.map((it) => ({ ...it, x: it.x + dx })));
+  api.updateScene({ elements: [...api.getSceneElements(), ...made] });
+  return made;
+};
+async function draw(i, delay) {
+  const dx = i * (W + GAP);
+  busy = true;
+  borders[i] = add([{ type: "rectangle", x: 0, y: 0, width: W, height: H, strokeColor: "#868e96" }], dx);
+  show(i);
+  for (const item of frames[i].items) {
+    add([item], dx);
+    if (delay) await sleep(delay);
+  }
+  busy = false;
+  refresh();
+}
+const go = (i) => (borders[i] ? show(i) : draw(i, 600));
+
+$("back").onclick = () => go(current - 1);
+$("next").onclick = () => go(current + 1);
+
+createRoot($("board")).render(React.createElement(Excalidraw, {
+  excalidrawAPI: async (a) => {
+    if (api) return;
+    api = a;
+    await sleep(500);
+    await document.fonts.load("20px Excalifont");
+    // Opening the page with #4 draws the first four frames at once.
+    const upTo = Math.min(Number(location.hash.slice(1)) || 0, frames.length);
+    for (let i = 0; i < upTo; i++) await draw(i, 0);
+    if (!upTo) await draw(0, 600);
+  },
+}));
+</script>
+</body>
+</html>
